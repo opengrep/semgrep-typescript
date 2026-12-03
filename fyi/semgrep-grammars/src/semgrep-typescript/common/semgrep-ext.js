@@ -16,13 +16,21 @@ module.exports = {
   // declaration, which tells the scanner not to end the statement there.
   externals: ($, previous) => previous.concat([$._let_binding]),
 
-  // `import(...)` after `typeof` reads both as a call and as a type query.
-  // Upstream makes the call win, so `f<typeof import("m")>()` fails as an
-  // instantiation; the conflict below keeps both readings.
+  // `import(...)` reads both as a call and as a type: as a type query after
+  // `typeof`, and as an import type where an expression may also begin, as
+  // after `f<` (a type argument or the operand of a comparison) and after `(`
+  // in a type (a parenthesised type or, in this grammar, a parameter pattern
+  // of a function type). Upstream ranks the call above the type, which settles
+  // the reduction of `import(...)` before the tokens that disambiguate it are
+  // read: `f<typeof import("m")>()` and `f<import("m").T>()` fail as calls
+  // with type arguments, and `(import("m").T)` as a parenthesised type. The
+  // conflicts below keep both readings.
   precedences: ($, previous) => previous.filter((group) => !(
     group.length === 2 &&
-    group[0].name === 'call_expression' &&
-    group[1].name === '_type_query_call_expression'
+    group[0].name === 'call_expression' && [
+      '_type_query_call_expression',
+      '_type_query_call_expression_in_type_annotation',
+    ].includes(group[1].name)
   )),
 
   conflicts: ($, previous) => previous.concat([
@@ -33,6 +41,7 @@ module.exports = {
     [$.semgrep_expression_ellipsis, $.spread_element, $.rest_pattern],
     [$.semgrep_expression_ellipsis, $.semgrep_ellipsis],
     [$.call_expression, $._type_query_call_expression],
+    [$.call_expression, $._type_query_call_expression_in_type_annotation],
     // `using [a] = x` assigns to `using[a]`.
     [$.primary_expression, $.using_declaration],
     // `import type from "m"`, or a type-only default import called `from`.
@@ -826,6 +835,19 @@ module.exports = {
       prec(-1, alias($._type_query_member_expression_in_type_annotation, $.member_expression)),
       prec(-1, alias($._type_query_call_expression_in_type_annotation, $.call_expression)),
     ),
+
+    // TypeScript scans `&&` and `||` as single tokens, and neither occurs in a
+    // type. In a type, tree-sitter lexes each as a binary operator followed by
+    // a leading one (as in `type T = | A | B`), so `a < b.c && d > (e)` also
+    // reads as a call with the type argument `b.c & (& d)`. The leading
+    // operator's dynamic precedence of -1000 outweighs the +1 of the type
+    // arguments of a call and the -1 of each instantiation expression, so the
+    // parser selects the comparisons, except in `@(...)`, where an expression
+    // also carries -1000. An expression cannot begin with `|` or `&`, so at the
+    // start of a type a leading operator has no expression reading to compete
+    // with.
+    union_type: $ => prec.left(seq(choice($.type, prec.dynamic(-1000, blank())), '|', $.type)),
+    intersection_type: $ => prec.left(seq(choice($.type, prec.dynamic(-1000, blank())), '&', $.type)),
 
     // `x is component`: as upstream lists the predefined types, `component`
     // is listed because a type predicate is lexed as a type.
